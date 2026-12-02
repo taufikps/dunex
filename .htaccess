@@ -1,0 +1,2 @@
+RewriteEngine On
+RewriteRule ^urlflow/?$ index.php?page=urlflow [QSA,L]
