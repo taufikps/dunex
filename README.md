@@ -30,6 +30,7 @@ Required database settings:
 - `DB_PORT`: normally `3306`
 - `DB_NAME`: database containing the application's existing invoice and purchase-order tables
 - `DB_USER` and `DB_PASSWORD`: a database account with permission to create `app_users` and `app_settings` and alter the invoice and purchase-order tables on first startup
+- `DB_SSL_CA`: set to `/etc/ssl/certs/ca-certificates.crt` to verify Azure MySQL's TLS certificate
 
 Optional application settings include `APP_MODE`, `FLOW_URL`, `UPLOAD_FLOW_URL`, `VALIDATE_FLOW_URL`, `POST_URL`, `MAX_MB`, and `HTTP_TIMEOUT`. Store passwords and signed trigger URLs as protected App Service settings or Key Vault references. The MySQL server must be reachable from the App Service and allow its network connection.
 

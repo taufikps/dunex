@@ -52,11 +52,16 @@ function db() {
     global $cfg;
     if ($pdo === null) {
         $dsn = 'mysql:host=' . $cfg['db_host'] . ';port=' . $cfg['db_port'] . ';dbname=' . $cfg['db_name'] . ';charset=utf8mb4';
-        $pdo = new PDO($dsn, $cfg['db_user'], $cfg['db_password'], [
+        $options = [
             PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
             PDO::ATTR_EMULATE_PREPARES => false,
-        ]);
+        ];
+        if ($cfg['db_ssl_ca'] !== '') {
+            $options[PDO::MYSQL_ATTR_SSL_CA] = $cfg['db_ssl_ca'];
+            $options[PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT] = true;
+        }
+        $pdo = new PDO($dsn, $cfg['db_user'], $cfg['db_password'], $options);
     }
     return $pdo;
 }

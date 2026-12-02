@@ -1,7 +1,7 @@
 FROM php:8.2-apache
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libcurl4-openssl-dev \
+    && apt-get install -y --no-install-recommends ca-certificates libcurl4-openssl-dev \
     && docker-php-ext-install curl pdo_mysql \
     && a2enmod rewrite \
     && rm -rf /var/lib/apt/lists/*

@@ -10,6 +10,7 @@ return [
     'db_name'    => $env('DB_NAME', 'erp_threeway'),
     'db_user'    => $env('DB_USER', 'root'),
     'db_password'=> $env('DB_PASSWORD'),
+    'db_ssl_ca'  => $env('DB_SSL_CA'),
 
     'mode'       => $env('APP_MODE', 'demo'),
     'flow_url'   => $env('FLOW_URL'),
