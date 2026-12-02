@@ -102,8 +102,18 @@ function load_flow_url_settings() {
     $status = [];
 
     foreach ($keys as $key) {
-        $source = array_key_exists($key, $stored) ? 'database' : 'environment';
-        if ($source === 'database') $cfg[$key] = $stored[$key];
+        $environmentValue = trim((string)$cfg[$key]);
+        $databaseValue = trim((string)($stored[$key] ?? ''));
+        if ($environmentValue !== '') {
+            $cfg[$key] = $environmentValue;
+            $source = 'environment';
+        } elseif ($databaseValue !== '') {
+            $cfg[$key] = $databaseValue;
+            $source = 'database';
+        } else {
+            $cfg[$key] = '';
+            $source = 'environment';
+        }
         $status[$key] = [
             'configured' => !empty($cfg[$key]),
             'source' => $source,
@@ -990,7 +1000,7 @@ label.field,.field{display:grid;gap:7px;margin-bottom:18px;font-weight:600}input
 <?php elseif ($page === 'urlflow'): ?>
   <div class="heading"><div><h1>Pengaturan URL Flow</h1><p>Masukkan endpoint Power Automate untuk upload dan validasi dokumen.</p></div></div>
   <section class="card">
-    <p class="hint" style="margin-bottom:16px">URL disimpan di database dan tidak ditampilkan kembali setelah disimpan. Kosongkan kolom untuk mempertahankan URL yang sudah aktif.</p>
+    <p class="hint" style="margin-bottom:16px">Environment variable <code>UPLOAD_FLOW_URL</code> dan <code>VALIDATE_FLOW_URL</code> menjadi prioritas. Jika tidak diatur, URL dari database digunakan. URL tidak ditampilkan kembali setelah disimpan. Kosongkan kolom untuk mempertahankan URL database yang sudah tersimpan.</p>
     <?php if (!empty($flowUrlError)): ?><div class="error" role="alert"><?= h($flowUrlError) ?></div>
     <?php elseif (isset($_GET['saved'])): ?><p class="hint" role="status" style="margin-bottom:16px">Pengaturan berhasil disimpan.</p>
     <?php elseif (isset($_GET['unchanged'])): ?><p class="hint" role="status" style="margin-bottom:16px">Tidak ada perubahan pada pengaturan.</p><?php endif; ?>
@@ -1000,8 +1010,8 @@ label.field,.field{display:grid;gap:7px;margin-bottom:18px;font-weight:600}input
       <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
       <label class="field" for="uploadFlowUrl">URL upload baru<input type="password" id="uploadFlowUrl" name="upload_flow_url" maxlength="4096" autocomplete="new-password" spellcheck="false"></label>
       <label class="field" for="validateFlowUrl">URL validasi baru<input type="password" id="validateFlowUrl" name="validate_flow_url" maxlength="4096" autocomplete="new-password" spellcheck="false"></label>
-      <label class="field"><span><input type="checkbox" name="clear_upload_flow_url" value="1"> Hapus URL upload yang aktif</span></label>
-      <label class="field"><span><input type="checkbox" name="clear_validate_flow_url" value="1"> Hapus URL validasi yang aktif</span></label>
+      <label class="field"><span><input type="checkbox" name="clear_upload_flow_url" value="1"> Hapus URL upload dari database</span></label>
+      <label class="field"><span><input type="checkbox" name="clear_validate_flow_url" value="1"> Hapus URL validasi dari database</span></label>
       <div class="actions"><button class="btn" type="submit">Simpan pengaturan</button></div>
     </form>
   </section>
