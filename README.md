@@ -22,4 +22,4 @@ After adding the secrets, rerun a failed workflow from the GitHub Actions page o
 
 ### Runtime configuration
 
-The image includes `config.example.php` as a safe default `config.php`. The application still needs a reachable MySQL database and valid settings to run. Supply a deployment-specific `config.php` at runtime; do not commit it. The Docker build excludes local `config.php` and uploaded files.
+The Docker image copies the repository's `config.php` into the image, so the file must be present in the build context. The image therefore contains its database credentials and Power Automate URLs: keep the ACR private and restrict image pull access. The Docker build excludes uploaded files.
