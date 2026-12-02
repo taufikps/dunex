@@ -9,19 +9,15 @@ Every push to `main` builds the image and publishes these tags:
 
 The workflow also supports a manual run from the GitHub Actions tab.
 
-### One-time Azure and GitHub setup
+### One-time ACR and GitHub setup
 
-1. In Microsoft Entra ID, create an app registration/service principal and add a federated credential for this GitHub repository:
-   - Organization/repository: `taufikps/dunex`
-   - Subject: `repo:taufikps/dunex:ref:refs/heads/main`
-   - Audience: `api://AzureADTokenExchange`
-2. Assign the service principal the `AcrPush` role scoped to the `pocdunex` registry.
-3. In the GitHub repository, open **Settings → Secrets and variables → Actions → Variables** and add:
-   - `AZURE_CLIENT_ID`: the app registration's client ID
-   - `AZURE_TENANT_ID`: the tenant ID
-   - `AZURE_SUBSCRIPTION_ID`: the subscription ID containing the registry
+1. Get credentials that can push to the `pocdunex` registry. Prefer a dedicated service principal with only the `AcrPush` role; the ACR admin account is broader and should only be used if appropriate.
+2. In the GitHub repository, open **Settings → Secrets and variables → Actions → New repository secret** and add:
+   - `ACR_USERNAME`: the registry username (or service principal client ID)
+   - `ACR_PASSWORD`: the corresponding password or client secret
+3. Keep these values in GitHub Secrets; do not commit them to the repository.
 
-No Azure client secret or ACR admin password is stored in the repository.
+This workflow logs in directly to ACR, so it does not need an Azure subscription ID or Azure CLI login.
 
 ### Runtime configuration
 
