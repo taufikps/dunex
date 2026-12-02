@@ -2,5 +2,6 @@
 .github
 .DS_Store
 config.php
+database/
 upload/*
 !upload/.htaccess

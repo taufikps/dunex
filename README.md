@@ -35,3 +35,7 @@ Required database settings:
 Optional application settings include `APP_MODE`, `FLOW_URL`, `UPLOAD_FLOW_URL`, `VALIDATE_FLOW_URL`, `POST_URL`, `MAX_MB`, and `HTTP_TIMEOUT`. Store passwords and signed trigger URLs as protected App Service settings or Key Vault references. The MySQL server must be reachable from the App Service and allow its network connection.
 
 For local development, the application falls back to `127.0.0.1`, database `erp_threeway`, and MySQL user `root` when the corresponding environment variables are unset. These defaults are not suitable for App Service.
+
+### Fixing existing table IDs
+
+If inserts fail because `id` has no default value, run `database/enable_id_auto_increment.sql` against the application database using MySQL Workbench or the MySQL CLI. Run it as a database administrator. It checks `purchase_orders.id` and `invoices.id`, preserves their existing integer types, and only enables `AUTO_INCREMENT` when each ID is already `NOT NULL` and has a single-column unique key. It stops rather than guessing if the schema does not meet those conditions.
