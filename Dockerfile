@@ -8,7 +8,6 @@ RUN apt-get update \
 
 WORKDIR /var/www/html
 COPY . .
-COPY --chown=www-data:www-data config.php /var/www/html/config.php
 RUN mkdir -p /var/www/html/upload \
     && chown www-data:www-data /var/www/html/upload
 

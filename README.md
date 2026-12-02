@@ -22,4 +22,15 @@ After adding the secrets, rerun a failed workflow from the GitHub Actions page o
 
 ### Runtime configuration
 
-The Docker image copies the repository's `config.php` into the image, so the file must be present in the build context. The image therefore contains its database credentials and Power Automate URLs: keep the ACR private and restrict image pull access. The Docker build excludes uploaded files.
+Configure the application through App Service **Environment variables** (Application settings). Do not put credentials or Power Automate trigger URLs in source control or the container image.
+
+Required database settings:
+
+- `DB_HOST`: reachable MySQL server hostname (not `127.0.0.1` for an Azure-hosted database)
+- `DB_PORT`: normally `3306`
+- `DB_NAME`: database containing the application's existing invoice and purchase-order tables
+- `DB_USER` and `DB_PASSWORD`: a database account with permission to create `app_users` and `app_settings` and alter the invoice and purchase-order tables on first startup
+
+Optional application settings include `APP_MODE`, `FLOW_URL`, `UPLOAD_FLOW_URL`, `VALIDATE_FLOW_URL`, `POST_URL`, `MAX_MB`, and `HTTP_TIMEOUT`. Store passwords and signed trigger URLs as protected App Service settings or Key Vault references. The MySQL server must be reachable from the App Service and allow its network connection.
+
+For local development, `config.php` falls back to `127.0.0.1`, database `erp_threeway`, and MySQL user `root`. These defaults are not suitable for App Service.
