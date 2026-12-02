@@ -1,5 +1,24 @@
 <?php
-$cfg = require __DIR__ . '/config.php';
+$env = static function ($name, $default = '') {
+    $value = getenv($name);
+    return $value === false ? $default : $value;
+};
+
+$cfg = [
+    'db_host' => $env('DB_HOST', '127.0.0.1'),
+    'db_port' => (int)$env('DB_PORT', '3306'),
+    'db_name' => $env('DB_NAME', 'erp_threeway'),
+    'db_user' => $env('DB_USER', 'root'),
+    'db_password' => $env('DB_PASSWORD'),
+    'db_ssl_ca' => $env('DB_SSL_CA'),
+    'mode' => $env('APP_MODE', 'demo'),
+    'flow_url' => $env('FLOW_URL'),
+    'upload_flow_url' => $env('UPLOAD_FLOW_URL'),
+    'validate_flow_url' => $env('VALIDATE_FLOW_URL'),
+    'post_url' => $env('POST_URL'),
+    'max_mb' => (int)$env('MAX_MB', '10'),
+    'timeout' => (int)$env('HTTP_TIMEOUT', '180'),
+];
 
 session_set_cookie_params([
     'httponly' => true,
@@ -83,7 +102,7 @@ function load_flow_url_settings() {
     $status = [];
 
     foreach ($keys as $key) {
-        $source = array_key_exists($key, $stored) ? 'database' : 'config.php';
+        $source = array_key_exists($key, $stored) ? 'database' : 'environment';
         if ($source === 'database') $cfg[$key] = $stored[$key];
         $status[$key] = [
             'configured' => !empty($cfg[$key]),
@@ -169,7 +188,7 @@ try {
 } catch (PDOException $e) {
     error_log('Preparing application database failed: ' . $e->getMessage());
     http_response_code(500);
-    exit('Database tidak dapat disiapkan. Periksa konfigurasi dan koneksi database di config.php.');
+    exit('Database tidak dapat disiapkan. Periksa pengaturan database pada App Service.');
 }
 
 $userCount = (int)db()->query('SELECT COUNT(*) FROM app_users')->fetchColumn();
@@ -576,7 +595,7 @@ if ($action === 'select_pos' && $_SERVER['REQUEST_METHOD'] === 'POST') {
 if ($action === 'upload' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     $files = $_FILES['files'] ?? null;
     if (!$files || empty($files['name'][0])) out(['error' => 'Belum ada dokumen yang dilampirkan.'], 400);
-    if (!$cfg['upload_flow_url']) out(['error' => 'URL upload Power Automate belum diatur di config.php.'], 500);
+    if (!$cfg['upload_flow_url']) out(['error' => 'URL upload Power Automate belum diatur pada environment variable UPLOAD_FLOW_URL atau database.'], 500);
 
     $uploadDir = __DIR__ . DIRECTORY_SEPARATOR . 'upload' . DIRECTORY_SEPARATOR . 'user-' . $ownerId;
     if (!is_dir($uploadDir) && !mkdir($uploadDir, 0700, true) && !is_dir($uploadDir)) {
@@ -662,7 +681,7 @@ if ($action === 'upload' && $_SERVER['REQUEST_METHOD'] === 'POST') {
 if ($action === 'validate' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     $files = $_FILES['files'] ?? null;
     if (!$files || empty($files['name'][0])) out(['error' => 'Belum ada dokumen yang dilampirkan.'], 400);
-    if (!$cfg['validate_flow_url']) out(['error' => 'URL validasi Power Automate belum diatur di config.php.'], 500);
+    if (!$cfg['validate_flow_url']) out(['error' => 'URL validasi Power Automate belum diatur pada environment variable VALIDATE_FLOW_URL atau database.'], 500);
 
     $documents = [];
     $extensions = ['application/pdf', 'image/jpeg', 'image/png'];
@@ -846,7 +865,7 @@ if ($page === 'home' || $page === 'create' || $page === 'purchase_orders' || $pa
     } catch (PDOException $e) {
         error_log('Loading invoice workflow failed: ' . $e->getMessage());
         http_response_code(500);
-        $dbError = 'Data tidak dapat dimuat. Periksa konfigurasi dan koneksi database di config.php.';
+        $dbError = 'Data tidak dapat dimuat. Periksa koneksi, schema database, dan environment variables App Service.';
     }
     ?><!doctype html>
 <html lang="id">
@@ -920,8 +939,8 @@ label.field,.field{display:grid;gap:7px;margin-bottom:18px;font-weight:600}input
     <?php if (!empty($flowUrlError)): ?><div class="error" role="alert"><?= h($flowUrlError) ?></div>
     <?php elseif (isset($_GET['saved'])): ?><p class="hint" role="status" style="margin-bottom:16px">Pengaturan berhasil disimpan.</p>
     <?php elseif (isset($_GET['unchanged'])): ?><p class="hint" role="status" style="margin-bottom:16px">Tidak ada perubahan pada pengaturan.</p><?php endif; ?>
-    <p><strong>URL upload:</strong> <?= $flowUrlStatus['upload_flow_url']['configured'] ? 'Aktif' : 'Belum diatur' ?> <span class="muted">(<?= $flowUrlStatus['upload_flow_url']['source'] === 'database' ? 'database' : 'config.php' ?>)</span></p>
-    <p><strong>URL validasi:</strong> <?= $flowUrlStatus['validate_flow_url']['configured'] ? 'Aktif' : 'Belum diatur' ?> <span class="muted">(<?= $flowUrlStatus['validate_flow_url']['source'] === 'database' ? 'database' : 'config.php' ?>)</span></p>
+    <p><strong>URL upload:</strong> <?= $flowUrlStatus['upload_flow_url']['configured'] ? 'Aktif' : 'Belum diatur' ?> <span class="muted">(<?= $flowUrlStatus['upload_flow_url']['source'] === 'database' ? 'database' : 'environment' ?>)</span></p>
+    <p><strong>URL validasi:</strong> <?= $flowUrlStatus['validate_flow_url']['configured'] ? 'Aktif' : 'Belum diatur' ?> <span class="muted">(<?= $flowUrlStatus['validate_flow_url']['source'] === 'database' ? 'database' : 'environment' ?>)</span></p>
     <form method="post" action="?page=urlflow&amp;action=save_flow_urls">
       <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
       <label class="field" for="uploadFlowUrl">URL upload baru<input type="password" id="uploadFlowUrl" name="upload_flow_url" maxlength="4096" autocomplete="new-password" spellcheck="false"></label>

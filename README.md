@@ -34,4 +34,4 @@ Required database settings:
 
 Optional application settings include `APP_MODE`, `FLOW_URL`, `UPLOAD_FLOW_URL`, `VALIDATE_FLOW_URL`, `POST_URL`, `MAX_MB`, and `HTTP_TIMEOUT`. Store passwords and signed trigger URLs as protected App Service settings or Key Vault references. The MySQL server must be reachable from the App Service and allow its network connection.
 
-For local development, `config.php` falls back to `127.0.0.1`, database `erp_threeway`, and MySQL user `root`. These defaults are not suitable for App Service.
+For local development, the application falls back to `127.0.0.1`, database `erp_threeway`, and MySQL user `root` when the corresponding environment variables are unset. These defaults are not suitable for App Service.
