@@ -166,7 +166,6 @@ function ensure_auth_schema() {
     $pdo = db();
     $pdo->exec("CREATE TABLE IF NOT EXISTS app_users (
         my_row_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-        id BIGINT UNSIGNED NULL,
         username VARCHAR(32) NOT NULL UNIQUE,
         password_hash VARCHAR(255) NOT NULL,
         role VARCHAR(16) NOT NULL DEFAULT 'user',
@@ -180,40 +179,6 @@ function ensure_auth_schema() {
             $pdo->exec("ALTER TABLE `$table` ADD COLUMN user_id BIGINT UNSIGNED NULL, ADD INDEX idx_{$table}_user_id (user_id)");
         }
     }
-}
-
-// Existing tables still require a non-null legacy id, so write the next AUTO_INCREMENT value to both columns.
-function insert_with_my_row_id(PDO $pdo, string $table, callable $insert): int {
-    if (!in_array($table, ['app_users', 'invoices', 'purchase_orders', 'matching_results'], true)) {
-        throw new PDOException('Unsupported auto-increment table.');
-    }
-
-    $lockName = 'dunnex_my_row_id_' . $table;
-    $lock = $pdo->prepare('SELECT GET_LOCK(?, 10)');
-    $lock->execute([$lockName]);
-    if ((int)$lock->fetchColumn() !== 1) {
-        throw new PDOException('Could not reserve the next my_row_id value.');
-    }
-
-    try {
-        $nextId = $pdo->prepare('SELECT AUTO_INCREMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?');
-        $nextId->execute([$table]);
-        $myRowId = $nextId->fetchColumn();
-        if (!is_numeric($myRowId) || (int)$myRowId < 1) {
-            throw new PDOException("Could not read the AUTO_INCREMENT value for $table.");
-        }
-
-        $myRowId = (int)$myRowId;
-        $insert($myRowId);
-    } finally {
-        $release = $pdo->prepare('SELECT RELEASE_LOCK(?)');
-        $release->execute([$lockName]);
-        if ((int)$release->fetchColumn() !== 1) {
-            error_log("Failed to release my_row_id lock for $table.");
-        }
-    }
-
-    return $myRowId;
 }
 
 function auth_page($title, $body) {
@@ -256,37 +221,30 @@ if ($userCount === 0 || $page === 'setup') {
             $error = 'Kata sandi admin minimal 12 karakter.';
         } else {
             $pdo = db();
-            $lock = (int)$pdo->query("SELECT GET_LOCK('dunnex_initial_admin', 10)")->fetchColumn();
-            if ($lock !== 1) {
-                $error = 'Setup admin sedang berlangsung. Muat ulang halaman.';
-            } else {
-                try {
-                    if ((int)$pdo->query('SELECT COUNT(*) FROM app_users')->fetchColumn() !== 0) {
-                        header('Location: ?page=login');
-                        exit;
-                    }
-                    $pdo->beginTransaction();
-                    $userId = insert_with_my_row_id($pdo, 'app_users', static function ($myRowId) use ($pdo, $username, $password) {
-                        $stmt = $pdo->prepare("INSERT INTO app_users (my_row_id, id, username, password_hash, role) VALUES (?, ?, ?, ?, 'admin')");
-                        $stmt->execute([$myRowId, $myRowId, $username, password_hash($password, PASSWORD_DEFAULT)]);
-                    });
-                    foreach (['invoices', 'purchase_orders'] as $table) {
-                        $stmt = $pdo->prepare("UPDATE `$table` SET user_id = ? WHERE user_id IS NULL");
-                        $stmt->execute([$userId]);
-                    }
-                    $pdo->commit();
-                    session_regenerate_id(true);
-                    $_SESSION['user'] = ['id' => $userId, 'username' => $username, 'role' => 'admin'];
-                    $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
-                    header('Location: ?page=home');
+            try {
+                if ((int)$pdo->query('SELECT COUNT(*) FROM app_users')->fetchColumn() !== 0) {
+                    header('Location: ?page=login');
                     exit;
-                } catch (PDOException $e) {
-                    if ($pdo->inTransaction()) $pdo->rollBack();
-                    error_log('Creating initial administrator failed: ' . $e->getMessage());
-                    $error = $e->getCode() === '23000' ? 'Username sudah digunakan.' : 'Admin gagal dibuat. Periksa koneksi database.';
-                } finally {
-                    $pdo->query("SELECT RELEASE_LOCK('dunnex_initial_admin')");
                 }
+                $pdo->beginTransaction();
+                $stmt = $pdo->prepare("INSERT INTO app_users (username, password_hash, role) VALUES (?, ?, 'admin')");
+                $stmt->execute([$username, password_hash($password, PASSWORD_DEFAULT)]);
+                $userId = (int)$pdo->lastInsertId();
+                if ($userId < 1) throw new PDOException('Admin row did not receive a my_row_id.');
+                foreach (['invoices', 'purchase_orders'] as $table) {
+                    $stmt = $pdo->prepare("UPDATE `$table` SET user_id = ? WHERE user_id IS NULL");
+                    $stmt->execute([$userId]);
+                }
+                $pdo->commit();
+                session_regenerate_id(true);
+                $_SESSION['user'] = ['id' => $userId, 'username' => $username, 'role' => 'admin'];
+                $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+                header('Location: ?page=home');
+                exit;
+            } catch (PDOException $e) {
+                if ($pdo->inTransaction()) $pdo->rollBack();
+                error_log('Creating initial administrator failed: ' . $e->getMessage());
+                $error = $e->getCode() === '23000' ? 'Username sudah digunakan.' : 'Admin gagal dibuat. Periksa koneksi database.';
             }
         }
     }
@@ -389,10 +347,10 @@ if ($action === 'admin_add_user' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     try {
         $pdo = db();
         $pdo->beginTransaction();
-        insert_with_my_row_id($pdo, 'app_users', static function ($myRowId) use ($pdo, $username, $password) {
-            $stmt = $pdo->prepare("INSERT INTO app_users (my_row_id, id, username, password_hash, role) VALUES (?, ?, ?, ?, 'user')");
-            $stmt->execute([$myRowId, $myRowId, $username, password_hash($password, PASSWORD_DEFAULT)]);
-        });
+        $stmt = $pdo->prepare("INSERT INTO app_users (username, password_hash, role) VALUES (?, ?, 'user')");
+        $stmt->execute([$username, password_hash($password, PASSWORD_DEFAULT)]);
+        $userId = (int)$pdo->lastInsertId();
+        if ($userId < 1) throw new PDOException('User row did not receive a my_row_id.');
         $pdo->commit();
         header('Location: ?page=admin&created=1');
         exit;
@@ -419,10 +377,10 @@ if ($action === 'create_po' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     try {
         $pdo = db();
         $pdo->beginTransaction();
-        insert_with_my_row_id($pdo, 'purchase_orders', static function ($myRowId) use ($pdo, $number, $status, $ownerId) {
-            $stmt = $pdo->prepare("INSERT INTO purchase_orders (my_row_id, id, po_number, status, paid_at, user_id) VALUES (?, ?, ?, ?, CASE WHEN ? = 'PAID' THEN NOW() ELSE NULL END, ?)");
-            $stmt->execute([$myRowId, $myRowId, $number, $status, $status, $ownerId]);
-        });
+        $stmt = $pdo->prepare("INSERT INTO purchase_orders (po_number, status, paid_at, user_id) VALUES (?, ?, CASE WHEN ? = 'PAID' THEN NOW() ELSE NULL END, ?)");
+        $stmt->execute([$number, $status, $status, $ownerId]);
+        $poId = (int)$pdo->lastInsertId();
+        if ($poId < 1) throw new PDOException('Purchase order row did not receive a my_row_id.');
         $pdo->commit();
         out(['ok' => true]);
     } catch (PDOException $e) {
@@ -457,7 +415,7 @@ if ($action === 'update_po' && $_SERVER['REQUEST_METHOD'] === 'POST') {
             out(['error' => 'PO tidak ditemukan.'], 404);
         }
         if ($status === 'BILLABLE') {
-            $stmt = $pdo->prepare("SELECT COUNT(*) FROM invoice_pos ip JOIN invoices i ON i.id = ip.invoice_id JOIN purchase_orders p ON p.id = ip.po_id WHERE p.my_row_id = ? AND i.status = 'PAID'");
+            $stmt = $pdo->prepare("SELECT COUNT(*) FROM invoice_pos ip JOIN invoices i ON i.my_row_id = ip.invoice_id JOIN purchase_orders p ON p.my_row_id = ip.po_id WHERE p.my_row_id = ? AND i.status = 'PAID'");
             $stmt->execute([$poId]);
             if ((int)$stmt->fetchColumn() > 0) {
                 $pdo->rollBack();
@@ -490,7 +448,7 @@ if ($action === 'delete_po' && $_SERVER['REQUEST_METHOD'] === 'POST') {
             $pdo->rollBack();
             out(['error' => 'PO tidak ditemukan.'], 404);
         }
-        $stmt = $pdo->prepare('SELECT EXISTS(SELECT 1 FROM invoice_pos ip JOIN purchase_orders p ON p.id = ip.po_id WHERE p.my_row_id = ?) OR EXISTS(SELECT 1 FROM matching_results mr JOIN purchase_orders p ON p.id = mr.po_id WHERE p.my_row_id = ?)');
+        $stmt = $pdo->prepare('SELECT EXISTS(SELECT 1 FROM invoice_pos ip JOIN purchase_orders p ON p.my_row_id = ip.po_id WHERE p.my_row_id = ?) OR EXISTS(SELECT 1 FROM matching_results mr JOIN purchase_orders p ON p.my_row_id = mr.po_id WHERE p.my_row_id = ?)');
         $stmt->execute([$poId, $poId]);
         if ((int)$stmt->fetchColumn() === 1) {
             $pdo->rollBack();
@@ -529,7 +487,7 @@ if ($action === 'create_invoice' && $_SERVER['REQUEST_METHOD'] === 'POST') {
         $pdo = db();
         $pdo->beginTransaction();
         $placeholders = implode(',', array_fill(0, count($poIds), '?'));
-        $stmt = $pdo->prepare("SELECT my_row_id AS id, id AS legacy_id, status FROM purchase_orders WHERE my_row_id IN ($placeholders) AND user_id = ? FOR UPDATE");
+        $stmt = $pdo->prepare("SELECT my_row_id AS id, status FROM purchase_orders WHERE my_row_id IN ($placeholders) AND user_id = ? FOR UPDATE");
         $stmt->execute(array_merge($poIds, [$ownerId]));
         $pos = $stmt->fetchAll();
         if (count($pos) !== count($poIds)) {
@@ -543,13 +501,15 @@ if ($action === 'create_invoice' && $_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         }
 
-        $invoiceId = insert_with_my_row_id($pdo, 'invoices', static function ($myRowId) use ($pdo, $number, $ownerId) {
-            $stmt = $pdo->prepare("INSERT INTO invoices (my_row_id, id, inv_number, status, user_id) VALUES (?, ?, ?, 'DRAFT', ?)");
-            $stmt->execute([$myRowId, $myRowId, $number, $ownerId]);
-        });
+        $stmt = $pdo->prepare("INSERT INTO invoices (inv_number, status, user_id) VALUES (?, 'DRAFT', ?)");
+        $stmt->execute([$number, $ownerId]);
+        $invoiceId = (int)$pdo->lastInsertId();
+        if ($invoiceId < 1) throw new PDOException('Invoice row did not receive a my_row_id.');
         $stmt = $pdo->prepare("INSERT INTO invoice_pos (invoice_id, po_id, match_status) VALUES (?, ?, 'PENDING')");
-        $legacyPoIds = array_column($pos, 'legacy_id', 'id');
-        foreach ($poIds as $poId) $stmt->execute([$invoiceId, $legacyPoIds[$poId]]);
+        foreach ($poIds as $poId) {
+            $stmt->execute([$invoiceId, $poId]);
+            if ((int)$pdo->lastInsertId() < 1) throw new PDOException('Invoice-PO link did not receive a my_row_id.');
+        }
         $pdo->commit();
         out(['ok' => true, 'invoiceId' => $invoiceId]);
     } catch (PDOException $e) {
@@ -568,7 +528,7 @@ if ($action === 'delete_invoice' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     try {
         $pdo = db();
         $pdo->beginTransaction();
-        $stmt = $pdo->prepare('SELECT my_row_id AS id, id AS legacy_id, status FROM invoices WHERE my_row_id = ? AND user_id = ? FOR UPDATE');
+        $stmt = $pdo->prepare('SELECT my_row_id AS id, status FROM invoices WHERE my_row_id = ? AND user_id = ? FOR UPDATE');
         $stmt->execute([$invoiceId, $ownerId]);
         $invoice = $stmt->fetch();
         if (!$invoice) {
@@ -576,11 +536,11 @@ if ($action === 'delete_invoice' && $_SERVER['REQUEST_METHOD'] === 'POST') {
             out(['error' => 'Invoice tidak ditemukan.'], 404);
         }
         if ($invoice['status'] === 'PAID') {
-            $stmt = $pdo->prepare('SELECT p.my_row_id FROM purchase_orders p JOIN invoice_pos ip ON ip.po_id = p.id WHERE ip.invoice_id = ? ORDER BY p.my_row_id FOR UPDATE');
-            $stmt->execute([$invoice['legacy_id']]);
+            $stmt = $pdo->prepare('SELECT p.my_row_id FROM purchase_orders p JOIN invoice_pos ip ON ip.po_id = p.my_row_id WHERE ip.invoice_id = ? ORDER BY p.my_row_id FOR UPDATE');
+            $stmt->execute([$invoiceId]);
             $stmt->fetchAll(PDO::FETCH_COLUMN);
-            $stmt = $pdo->prepare("UPDATE purchase_orders p JOIN invoice_pos ip ON ip.po_id = p.id SET p.status = 'BILLABLE', p.paid_at = NULL WHERE ip.invoice_id = ? AND p.status = 'PAID' AND NOT EXISTS (SELECT 1 FROM invoice_pos other_ip JOIN invoices other_i ON other_i.id = other_ip.invoice_id WHERE other_ip.po_id = p.id AND other_i.my_row_id <> ? AND other_i.status = 'PAID')");
-            $stmt->execute([$invoice['legacy_id'], $invoiceId]);
+            $stmt = $pdo->prepare("UPDATE purchase_orders p JOIN invoice_pos ip ON ip.po_id = p.my_row_id SET p.status = 'BILLABLE', p.paid_at = NULL WHERE ip.invoice_id = ? AND p.status = 'PAID' AND NOT EXISTS (SELECT 1 FROM invoice_pos other_ip JOIN invoices other_i ON other_i.my_row_id = other_ip.invoice_id WHERE other_ip.po_id = p.my_row_id AND other_i.my_row_id <> ? AND other_i.status = 'PAID')");
+            $stmt->execute([$invoiceId, $invoiceId]);
         }
 
         $stmt = $pdo->prepare('DELETE FROM invoices WHERE my_row_id = ? AND user_id = ?');
@@ -616,7 +576,7 @@ if ($action === 'select_pos' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     try {
         $pdo = db();
         $pdo->beginTransaction();
-        $stmt = $pdo->prepare('SELECT my_row_id AS id, id AS legacy_id, status FROM invoices WHERE my_row_id = ? AND user_id = ? FOR UPDATE');
+        $stmt = $pdo->prepare('SELECT my_row_id AS id, status FROM invoices WHERE my_row_id = ? AND user_id = ? FOR UPDATE');
         $stmt->execute([$invoiceId, $ownerId]);
         $invoice = $stmt->fetch();
         if (!$invoice || $invoice['status'] === 'PAID') {
@@ -625,7 +585,7 @@ if ($action === 'select_pos' && $_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         $placeholders = implode(',', array_fill(0, count($poIds), '?'));
-        $stmt = $pdo->prepare("SELECT my_row_id AS id, id AS legacy_id, status FROM purchase_orders WHERE my_row_id IN ($placeholders) AND user_id = ? FOR UPDATE");
+        $stmt = $pdo->prepare("SELECT my_row_id AS id, status FROM purchase_orders WHERE my_row_id IN ($placeholders) AND user_id = ? FOR UPDATE");
         $stmt->execute(array_merge($poIds, [$ownerId]));
         $pos = $stmt->fetchAll();
         if (count($pos) !== count($poIds)) {
@@ -640,10 +600,12 @@ if ($action === 'select_pos' && $_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         $stmt = $pdo->prepare('DELETE FROM invoice_pos WHERE invoice_id = ?');
-        $stmt->execute([$invoice['legacy_id']]);
+        $stmt->execute([$invoiceId]);
         $stmt = $pdo->prepare("INSERT INTO invoice_pos (invoice_id, po_id, match_status) VALUES (?, ?, 'PENDING')");
-        $legacyPoIds = array_column($pos, 'legacy_id', 'id');
-        foreach ($poIds as $poId) $stmt->execute([$invoice['legacy_id'], $legacyPoIds[$poId]]);
+        foreach ($poIds as $poId) {
+            $stmt->execute([$invoiceId, $poId]);
+            if ((int)$pdo->lastInsertId() < 1) throw new PDOException('Invoice-PO link did not receive a my_row_id.');
+        }
         $pdo->commit();
         out(['ok' => true]);
     } catch (PDOException $e) {
@@ -807,7 +769,7 @@ if ($action === 'post' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     try {
         $pdo = db();
         $pdo->beginTransaction();
-        $stmt = $pdo->prepare('SELECT my_row_id AS id, id AS legacy_id, status FROM invoices WHERE my_row_id = ? AND user_id = ? FOR UPDATE');
+        $stmt = $pdo->prepare('SELECT my_row_id AS id, status FROM invoices WHERE my_row_id = ? AND user_id = ? FOR UPDATE');
         $stmt->execute([$invoiceId, $ownerId]);
         $invoice = $stmt->fetch();
         if (!$invoice || $invoice['status'] === 'PAID') {
@@ -815,8 +777,8 @@ if ($action === 'post' && $_SERVER['REQUEST_METHOD'] === 'POST') {
             out(['error' => 'Invoice tidak ditemukan atau sudah dibayar.'], 404);
         }
 
-        $stmt = $pdo->prepare('SELECT p.my_row_id AS po_id, p.id AS legacy_id, p.po_number, p.status FROM invoice_pos ip JOIN purchase_orders p ON p.id = ip.po_id WHERE ip.invoice_id = ? FOR UPDATE');
-        $stmt->execute([$invoice['legacy_id']]);
+        $stmt = $pdo->prepare('SELECT p.my_row_id AS po_id, p.po_number, p.status FROM invoice_pos ip JOIN purchase_orders p ON p.my_row_id = ip.po_id WHERE ip.invoice_id = ? FOR UPDATE');
+        $stmt->execute([$invoiceId]);
         $pos = $stmt->fetchAll();
         if (!$pos) {
             $pdo->rollBack();
@@ -841,32 +803,30 @@ if ($action === 'post' && $_SERVER['REQUEST_METHOD'] === 'POST') {
 
         $poIds = array_column($pos, 'po_id');
         $poIdByNumber = [];
-        foreach ($pos as $po) $poIdByNumber[strtolower($po['po_number'])] = (int)$po['legacy_id'];
-        $defaultPoId = (int)$pos[0]['legacy_id'];
+        foreach ($pos as $po) $poIdByNumber[strtolower($po['po_number'])] = (int)$po['po_id'];
+        $defaultPoId = (int)$poIds[0];
         $stmt = $pdo->prepare('DELETE FROM matching_results WHERE invoice_id = ?');
-        $stmt->execute([$invoice['legacy_id']]);
+        $stmt->execute([$invoiceId]);
+        $stmt = $pdo->prepare('INSERT INTO matching_results (invoice_id, po_id, doc_type, doc_number, description, qty, price, is_match, info_log) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
         foreach ($rows as $row) {
             $poNumber = $row['PoNumber'] ?? $row['PONumber'] ?? ($row['Type'] === 'PO' ? $row['Number'] : null);
             $poId = is_string($poNumber) ? ($poIdByNumber[strtolower($poNumber)] ?? $defaultPoId) : $defaultPoId;
             $qty = isset($row['Qty']) && is_numeric($row['Qty']) ? $row['Qty'] : null;
             $price = isset($row['Price']) && is_numeric($row['Price']) ? $row['Price'] : null;
             $infoLog = isset($row['InfoLog']) ? (string)$row['InfoLog'] : null;
-            insert_with_my_row_id($pdo, 'matching_results', static function ($myRowId) use ($pdo, $invoice, $poId, $row, $qty, $price, $infoLog) {
-                $stmt = $pdo->prepare('INSERT INTO matching_results (my_row_id, id, invoice_id, po_id, doc_type, doc_number, description, qty, price, is_match, info_log) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
-                $stmt->execute([
-                    $myRowId,
-                    $myRowId,
-                    $invoice['legacy_id'],
-                    $poId,
-                    $row['Type'],
-                    (string)$row['Number'],
-                    (string)$row['Description'],
-                    $qty,
-                    $price,
-                    (int)(bool)$row['IsMatch'],
-                    $infoLog,
-                ]);
-            });
+            $stmt->execute([
+                $invoiceId,
+                $poId,
+                $row['Type'],
+                (string)$row['Number'],
+                (string)$row['Description'],
+                $qty,
+                $price,
+                (int)(bool)$row['IsMatch'],
+                $infoLog,
+            ]);
+            $matchingResultId = (int)$pdo->lastInsertId();
+            if ($matchingResultId < 1) throw new PDOException('Matching result row did not receive a my_row_id.');
         }
 
         $placeholders = implode(',', array_fill(0, count($poIds), '?'));
@@ -877,7 +837,7 @@ if ($action === 'post' && $_SERVER['REQUEST_METHOD'] === 'POST') {
             out(['error' => 'Status Purchase Order berubah. Silakan muat ulang dan coba kembali.'], 409);
         }
         $stmt = $pdo->prepare("UPDATE invoice_pos SET match_status = 'PASSED', validated_at = NOW() WHERE invoice_id = ?");
-        $stmt->execute([$invoice['legacy_id']]);
+        $stmt->execute([$invoiceId]);
         $stmt = $pdo->prepare("UPDATE invoices SET status = 'PAID', paid_at = NOW() WHERE my_row_id = ?");
         $stmt->execute([$invoiceId]);
         $pdo->commit();
@@ -898,11 +858,11 @@ if ($page === 'home' || $page === 'create' || $page === 'purchase_orders' || $pa
     try {
         $pdo = db();
         if ($page === 'home') {
-            $stmt = $pdo->prepare('SELECT i.my_row_id AS id, i.inv_number, i.status, i.created_at, i.paid_at, COUNT(ip.po_id) AS po_count FROM invoices i LEFT JOIN invoice_pos ip ON ip.invoice_id = i.id WHERE i.user_id = ? GROUP BY i.my_row_id ORDER BY i.created_at DESC, i.my_row_id DESC');
+            $stmt = $pdo->prepare('SELECT i.my_row_id AS id, i.inv_number, i.status, i.created_at, i.paid_at, COUNT(ip.po_id) AS po_count FROM invoices i LEFT JOIN invoice_pos ip ON ip.invoice_id = i.my_row_id WHERE i.user_id = ? GROUP BY i.my_row_id ORDER BY i.created_at DESC, i.my_row_id DESC');
             $stmt->execute([$ownerId]);
             $invoices = $stmt->fetchAll();
         } elseif ($page === 'purchase_orders') {
-            $stmt = $pdo->prepare("SELECT p.my_row_id AS id, p.po_number, p.status, p.paid_at, CASE WHEN EXISTS (SELECT 1 FROM invoice_pos ip WHERE ip.po_id = p.id) OR EXISTS (SELECT 1 FROM matching_results mr WHERE mr.po_id = p.id) THEN 1 ELSE 0 END AS is_linked FROM purchase_orders p WHERE p.user_id = ? ORDER BY p.po_number");
+            $stmt = $pdo->prepare("SELECT p.my_row_id AS id, p.po_number, p.status, p.paid_at, CASE WHEN EXISTS (SELECT 1 FROM invoice_pos ip WHERE ip.po_id = p.my_row_id) OR EXISTS (SELECT 1 FROM matching_results mr WHERE mr.po_id = p.my_row_id) THEN 1 ELSE 0 END AS is_linked FROM purchase_orders p WHERE p.user_id = ? ORDER BY p.po_number");
             $stmt->execute([$ownerId]);
             $purchaseOrders = $stmt->fetchAll();
         } elseif ($page === 'admin') {
@@ -912,15 +872,15 @@ if ($page === 'home' || $page === 'create' || $page === 'purchase_orders' || $pa
             $invoice = null;
             $selectedPos = [];
             if ($invoiceId) {
-                $stmt = $pdo->prepare('SELECT my_row_id AS id, id AS legacy_id, inv_number, status FROM invoices WHERE my_row_id = ? AND user_id = ?');
+                $stmt = $pdo->prepare('SELECT my_row_id AS id, inv_number, status FROM invoices WHERE my_row_id = ? AND user_id = ?');
                 $stmt->execute([$invoiceId, $ownerId]);
                 $invoice = $stmt->fetch();
                 if (!$invoice || $invoice['status'] === 'PAID') {
                     header('Location: ?page=home');
                     exit;
                 }
-                $stmt = $pdo->prepare('SELECT p.my_row_id FROM invoice_pos ip JOIN purchase_orders p ON p.id = ip.po_id WHERE ip.invoice_id = ?');
-                $stmt->execute([$invoice['legacy_id']]);
+                $stmt = $pdo->prepare('SELECT po_id FROM invoice_pos WHERE invoice_id = ?');
+                $stmt->execute([$invoiceId]);
                 $selectedPos = array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN));
             }
             $stmt = $pdo->prepare("SELECT my_row_id AS id, po_number, status FROM purchase_orders WHERE status = 'BILLABLE' AND user_id = ? ORDER BY po_number");
@@ -1108,15 +1068,15 @@ $historyRows = [];
 $invoiceId = filter_var($_GET['invoice_id'] ?? null, FILTER_VALIDATE_INT);
 try {
     $pdo = db();
-    $stmt = $pdo->prepare('SELECT my_row_id AS id, id AS legacy_id, inv_number, status, paid_at FROM invoices WHERE my_row_id = ? AND user_id = ?');
+    $stmt = $pdo->prepare('SELECT my_row_id AS id, inv_number, status, paid_at FROM invoices WHERE my_row_id = ? AND user_id = ?');
     $stmt->execute([$invoiceId, $ownerId]);
     $matchingInvoice = $stmt->fetch();
     if (!$matchingInvoice || ($isHistory && $matchingInvoice['status'] !== 'PAID') || (!$isHistory && $matchingInvoice['status'] === 'PAID')) {
         header('Location: ?page=home');
         exit;
     }
-    $stmt = $pdo->prepare('SELECT p.po_number FROM invoice_pos ip JOIN purchase_orders p ON p.id = ip.po_id WHERE ip.invoice_id = ? ORDER BY p.po_number');
-    $stmt->execute([$matchingInvoice['legacy_id']]);
+    $stmt = $pdo->prepare('SELECT p.po_number FROM invoice_pos ip JOIN purchase_orders p ON p.my_row_id = ip.po_id WHERE ip.invoice_id = ? ORDER BY p.po_number');
+    $stmt->execute([$invoiceId]);
     $matchingPos = $stmt->fetchAll(PDO::FETCH_COLUMN);
     if (!$matchingPos && !$isHistory) {
         header('Location: ?page=create&invoice_id=' . (int)$invoiceId);
@@ -1124,7 +1084,7 @@ try {
     }
     if ($isHistory) {
         $stmt = $pdo->prepare("SELECT doc_type, doc_number, description, qty, price, is_match, info_log FROM matching_results WHERE invoice_id = ? ORDER BY FIELD(doc_type, 'PO', 'PR', 'INV'), doc_number, my_row_id");
-        $stmt->execute([$matchingInvoice['legacy_id']]);
+        $stmt->execute([$invoiceId]);
         $historyRows = array_map(static function ($row) {
             return [
                 'Type' => $row['doc_type'],
