@@ -18,6 +18,7 @@ The workflow also supports a manual run from the GitHub Actions tab.
 3. Keep these values in GitHub Secrets; do not commit them to the repository.
 
 This workflow logs in directly to ACR, so it does not need an Azure subscription ID or Azure CLI login.
+After adding the secrets, rerun a failed workflow from the GitHub Actions page or push a new commit to `main`.
 
 ### Runtime configuration
 
