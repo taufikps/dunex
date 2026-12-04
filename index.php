@@ -635,8 +635,9 @@ if ($action === 'upload' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!$cfg['upload_flow_url']) out(['error' => 'URL upload Power Automate belum diatur pada environment variable UPLOAD_FLOW_URL atau database.'], 500);
 
     $uploadDir = __DIR__ . DIRECTORY_SEPARATOR . 'upload' . DIRECTORY_SEPARATOR . 'user-' . $ownerId;
-    if (!is_dir($uploadDir) && !mkdir($uploadDir, 0700, true) && !is_dir($uploadDir)) {
-        out(['error' => 'Folder penyimpanan dokumen pengguna tidak dapat dibuat. Periksa izin folder upload.'], 500);
+    if (!is_dir($uploadDir) && !@mkdir($uploadDir, 0700, true) && !is_dir($uploadDir)) {
+        error_log('Creating user upload directory failed: ' . $uploadDir);
+        out(['error' => 'Folder penyimpanan dokumen pengguna tidak dapat dibuat. Beri Apache izin membuat subfolder di folder upload.'], 500);
     }
 
     $extensions = [
@@ -1367,6 +1368,13 @@ const allUploadTypesDetected = () => uploadTypeFlags.every(([key]) => uploadType
 
 function toast(m){ const t=$('#toast'); t.textContent=m; t.classList.add('show'); setTimeout(()=>t.classList.remove('show'),3500); }
 function showErr(m){ const e=$('#err'); e.textContent=m||''; e.hidden=!m; }
+async function responseJson(response){
+  try {
+    return JSON.parse(await response.text());
+  } catch {
+    throw new Error(`Server mengembalikan respons tidak valid (HTTP ${response.status}). Periksa log error PHP.`);
+  }
+}
 function showValidationResponse(response){
   if (response && typeof response === 'object' && Array.isArray(response.Rows)) {
     rows = response.Rows;
@@ -1419,7 +1427,7 @@ $('#upload').onclick = async () => {
   const fd = new FormData(); files.forEach(f=>fd.append('files[]', f));
   try {
     const r = await fetchWithCsrf('?action=upload', {method:'POST', body:fd});
-    const d = await r.json();
+    const d = await responseJson(r);
     if (d.response !== undefined) {
       const remote = d.response?.powerAutomate ?? d.response;
       if (remote && typeof remote === 'object' && uploadTypeFlags.some(([key]) => typeof remote[key] === 'boolean')) {
@@ -1476,7 +1484,7 @@ $('#go').onclick = async () => {
   const fd = new FormData(); files.forEach(f=>fd.append('files[]', f));
   try {
     const r = await fetchWithCsrf('?action=validate', {method:'POST', body:fd});
-    const d = await r.json();
+    const d = await responseJson(r);
     if (!r.ok) {
       showErr(d.error || 'Validasi gagal.');
       if (d.response !== undefined) showValidationResponse(d.response);
