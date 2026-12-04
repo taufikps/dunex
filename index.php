@@ -66,6 +66,20 @@ function post_json($url, $payload, $timeout) {
     return [$res, $err, $http];
 }
 
+function upload_error_message($code, $name) {
+    $name = basename((string)$name);
+    $messages = [
+        UPLOAD_ERR_INI_SIZE => "Ukuran $name melebihi batas upload_max_filesize PHP.",
+        UPLOAD_ERR_FORM_SIZE => "Ukuran $name melebihi batas formulir.",
+        UPLOAD_ERR_PARTIAL => "Upload $name diterima sebagian. Coba unggah kembali.",
+        UPLOAD_ERR_NO_FILE => "File $name tidak diterima oleh server.",
+        UPLOAD_ERR_NO_TMP_DIR => "Folder sementara PHP untuk upload $name tidak tersedia.",
+        UPLOAD_ERR_CANT_WRITE => "PHP tidak dapat menulis file sementara untuk $name.",
+        UPLOAD_ERR_EXTENSION => "Ekstensi PHP menghentikan upload $name.",
+    ];
+    return $messages[$code] ?? "Gagal membaca $name. Kode upload PHP: $code.";
+}
+
 function db() {
     static $pdo = null;
     global $cfg;
@@ -632,7 +646,7 @@ if ($action === 'upload' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     ];
     $uploads = [];
     foreach ($files['name'] as $i => $name) {
-        if ($files['error'][$i] !== UPLOAD_ERR_OK) out(['error' => "Gagal membaca $name."], 400);
+        if ($files['error'][$i] !== UPLOAD_ERR_OK) out(['error' => upload_error_message($files['error'][$i], $name)], 400);
         if ($files['size'][$i] > $cfg['max_mb'] * 1048576) out(['error' => "$name melebihi {$cfg['max_mb']} MB."], 400);
         $mime = mime_content_type($files['tmp_name'][$i]);
         if (!isset($extensions[$mime])) out(['error' => "Format $name tidak didukung. Gunakan PDF, JPG, atau PNG."], 400);
@@ -709,7 +723,7 @@ if ($action === 'validate' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     $documents = [];
     $extensions = ['application/pdf', 'image/jpeg', 'image/png'];
     foreach ($files['name'] as $i => $name) {
-        if ($files['error'][$i] !== UPLOAD_ERR_OK) out(['error' => "Gagal mengunggah $name."], 400);
+        if ($files['error'][$i] !== UPLOAD_ERR_OK) out(['error' => upload_error_message($files['error'][$i], $name)], 400);
         if ($files['size'][$i] > $cfg['max_mb'] * 1048576) out(['error' => "$name melebihi {$cfg['max_mb']} MB."], 400);
         if (!in_array(mime_content_type($files['tmp_name'][$i]), $extensions, true)) {
             out(['error' => "Format $name tidak didukung. Gunakan PDF, JPG, atau PNG."], 400);
