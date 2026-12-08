@@ -16,6 +16,9 @@ $cfg = [
     'upload_flow_url' => $env('UPLOAD_FLOW_URL'),
     'validate_flow_url' => $env('VALIDATE_FLOW_URL'),
     'post_url' => $env('POST_URL'),
+    'azure_storage_account' => $env('AZURE_STORAGE_ACCOUNT', 'pocdunnex'),
+    'azure_storage_container' => $env('AZURE_STORAGE_CONTAINER', 'uploads'),
+    'azure_storage_account_key' => $env('AZURE_STORAGE_ACCOUNT_KEY'),
     'max_mb' => (int)$env('MAX_MB', '10'),
     'timeout' => (int)$env('HTTP_TIMEOUT', '180'),
 ];
@@ -64,6 +67,129 @@ function post_json($url, $payload, $timeout) {
     $http = curl_getinfo($ch, CURLINFO_HTTP_CODE);
     curl_close($ch);
     return [$res, $err, $http];
+}
+
+function put_azure_blob($account, $container, $blobName, $content, $contentType, $accountKey, $timeout) {
+    $decodedKey = base64_decode($accountKey, true);
+    if ($decodedKey === false) return [false, 'Azure Storage account key is not valid base64.', 0];
+
+    $contentLength = strlen($content);
+    $date = gmdate('D, d M Y H:i:s') . ' GMT';
+    $headersToSign = [
+        'x-ms-blob-type' => 'BlockBlob',
+        'x-ms-date' => $date,
+        'x-ms-version' => '2023-11-03',
+    ];
+    ksort($headersToSign, SORT_STRING);
+    $canonicalizedHeaders = '';
+    foreach ($headersToSign as $name => $value) {
+        $canonicalizedHeaders .= strtolower($name) . ':' . trim($value) . "\n";
+    }
+
+    $canonicalizedResource = '/' . $account . '/' . $container . '/' . $blobName;
+    $stringToSign = implode("\n", [
+        'PUT',
+        '',
+        '',
+        $contentLength === 0 ? '' : (string)$contentLength,
+        '',
+        $contentType,
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        $canonicalizedHeaders . $canonicalizedResource,
+    ]);
+    $signature = base64_encode(hash_hmac('sha256', $stringToSign, $decodedKey, true));
+    $url = 'https://' . $account . '.blob.core.windows.net/' . rawurlencode($container) . '/' . rawurlencode($blobName);
+
+    $ch = curl_init($url);
+    curl_setopt_array($ch, [
+        CURLOPT_CUSTOMREQUEST => 'PUT',
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_TIMEOUT => $timeout,
+        CURLOPT_HTTPHEADER => [
+            'Authorization: SharedKey ' . $account . ':' . $signature,
+            'Content-Type: ' . $contentType,
+            'Content-Length: ' . $contentLength,
+            'x-ms-blob-type: BlockBlob',
+            'x-ms-date: ' . $date,
+            'x-ms-version: 2023-11-03',
+        ],
+        CURLOPT_POSTFIELDS => $content,
+    ]);
+    $response = curl_exec($ch);
+    $error = curl_error($ch);
+    $http = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+
+    return [$response, $error, $http];
+}
+
+function upload_files_to_azure($files) {
+    global $cfg;
+
+    if (!$cfg['azure_storage_account_key']) {
+        return ['error' => 'Azure Blob Storage belum dikonfigurasi. Atur AZURE_STORAGE_ACCOUNT_KEY pada environment.', 'status' => 500];
+    }
+
+    $extensions = [
+        'application/pdf' => 'pdf',
+        'image/jpeg' => 'jpg',
+        'image/png' => 'png',
+    ];
+    $uploads = [];
+    foreach ($files['name'] as $i => $name) {
+        if ($files['error'][$i] !== UPLOAD_ERR_OK) {
+            return ['error' => upload_error_message($files['error'][$i], $name), 'status' => 400];
+        }
+        if ($files['size'][$i] > $cfg['max_mb'] * 1048576) {
+            return ['error' => "$name melebihi {$cfg['max_mb']} MB.", 'status' => 400];
+        }
+        $mime = mime_content_type($files['tmp_name'][$i]);
+        if (!isset($extensions[$mime])) {
+            return ['error' => "Format $name tidak didukung. Gunakan PDF, JPG, atau PNG.", 'status' => 400];
+        }
+        $uploads[] = [
+            'tmp_name' => $files['tmp_name'][$i],
+            'name' => basename($name),
+            'extension' => $extensions[$mime],
+            'content_type' => $mime,
+        ];
+    }
+
+    $storedFiles = [];
+    foreach ($uploads as $upload) {
+        $content = file_get_contents($upload['tmp_name']);
+        if ($content === false) {
+            return ['error' => "Gagal membaca {$upload['name']}.", 'status' => 400, 'files' => $storedFiles];
+        }
+        $storedName = bin2hex(random_bytes(16)) . '.' . $upload['extension'];
+        [$blobResponse, $blobError, $blobHttp] = put_azure_blob(
+            $cfg['azure_storage_account'],
+            $cfg['azure_storage_container'],
+            $storedName,
+            $content,
+            $upload['content_type'],
+            $cfg['azure_storage_account_key'],
+            $cfg['timeout']
+        );
+        if ($blobError || $blobHttp < 200 || $blobHttp >= 300) {
+            error_log('Azure Blob upload failed: ' . ($blobError ?: "HTTP $blobHttp; " . (string)$blobResponse));
+            return [
+                'error' => "Gagal mengunggah {$upload['name']} ke Azure Blob Storage." . ($blobError ? ' Periksa koneksi server.' : " (HTTP $blobHttp)."),
+                'status' => 502,
+                'httpStatus' => $blobHttp,
+                'files' => $storedFiles,
+            ];
+        }
+
+        $storedFiles[] = ['name' => $upload['name'], 'storedAs' => $storedName];
+    }
+
+    return ['files' => $storedFiles];
 }
 
 function upload_error_message($code, $name) {
@@ -633,65 +759,17 @@ if ($action === 'upload' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     $files = $_FILES['files'] ?? null;
     if (!$files || empty($files['name'][0])) out(['error' => 'Belum ada dokumen yang dilampirkan.'], 400);
     if (!$cfg['upload_flow_url']) out(['error' => 'URL upload Power Automate belum diatur pada environment variable UPLOAD_FLOW_URL atau database.'], 500);
-
-    $uploadDir = __DIR__ . DIRECTORY_SEPARATOR . 'upload' . DIRECTORY_SEPARATOR . 'user-' . $ownerId;
-    if (!is_dir($uploadDir) && !@mkdir($uploadDir, 0700, true) && !is_dir($uploadDir)) {
-        error_log('Creating user upload directory failed: ' . $uploadDir);
-        out(['error' => 'Folder penyimpanan dokumen pengguna tidak dapat dibuat. Beri Apache izin membuat subfolder di folder upload.'], 500);
+    $uploadResult = upload_files_to_azure($files);
+    if (isset($uploadResult['error'])) {
+        out([
+            'error' => $uploadResult['error'],
+            'httpStatus' => $uploadResult['httpStatus'] ?? null,
+            'uploadedFiles' => $uploadResult['files'] ?? [],
+        ], $uploadResult['status']);
     }
+    $storedFiles = $uploadResult['files'];
 
-    $extensions = [
-        'application/pdf' => 'pdf',
-        'image/jpeg' => 'jpg',
-        'image/png' => 'png',
-    ];
-    $uploads = [];
-    foreach ($files['name'] as $i => $name) {
-        if ($files['error'][$i] !== UPLOAD_ERR_OK) out(['error' => upload_error_message($files['error'][$i], $name)], 400);
-        if ($files['size'][$i] > $cfg['max_mb'] * 1048576) out(['error' => "$name melebihi {$cfg['max_mb']} MB."], 400);
-        $mime = mime_content_type($files['tmp_name'][$i]);
-        if (!isset($extensions[$mime])) out(['error' => "Format $name tidak didukung. Gunakan PDF, JPG, atau PNG."], 400);
-        $uploads[] = [
-            'tmp_name' => $files['tmp_name'][$i],
-            'name' => basename($name),
-            'extension' => $extensions[$mime],
-        ];
-    }
-
-    $documents = [];
-    foreach ($uploads as $upload) {
-        $content = file_get_contents($upload['tmp_name']);
-        if ($content === false) out(['error' => "Gagal membaca {$upload['name']}."], 400);
-        $documents[] = [
-            'name' => $upload['name'],
-            'content' => base64_encode($content),
-        ];
-    }
-
-    $existingFiles = scandir($uploadDir);
-    if ($existingFiles === false) out(['error' => 'Gagal membaca isi folder upload.'], 500);
-    foreach ($existingFiles as $entry) {
-        if ($entry === '.' || $entry === '..') continue;
-        $path = $uploadDir . DIRECTORY_SEPARATOR . $entry;
-        if ((is_file($path) || is_link($path)) && !unlink($path)) {
-            out(['error' => 'Gagal mengosongkan folder upload sebelum menyimpan dokumen baru.'], 500);
-        }
-    }
-
-    $storedNames = [];
-    $storedFiles = [];
-    foreach ($uploads as $upload) {
-        $storedName = bin2hex(random_bytes(16)) . '.' . $upload['extension'];
-        $destination = $uploadDir . DIRECTORY_SEPARATOR . $storedName;
-        if (!move_uploaded_file($upload['tmp_name'], $destination)) {
-            foreach ($storedNames as $stored) unlink($uploadDir . DIRECTORY_SEPARATOR . $stored);
-            out(['error' => 'Apache tidak dapat menyimpan dokumen ke folder upload pengguna. Periksa izin tulis folder tersebut.'], 500);
-        }
-        $storedNames[] = $storedName;
-        $storedFiles[] = ['name' => $upload['name'], 'storedAs' => $storedName];
-    }
-
-    [$res, $err, $http] = post_json($cfg['upload_flow_url'], ['documents' => $documents], $cfg['timeout']);
+    [$res, $err, $http] = post_json($cfg['upload_flow_url'], ['message' => 'Analisa File'], $cfg['timeout']);
     $remoteResponse = $res;
     if (is_string($res)) {
         $decoded = json_decode($res, true);
@@ -699,17 +777,17 @@ if ($action === 'upload' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     }
     if ($err || $http >= 400) {
         out([
-            'error' => 'Dokumen tersimpan lokal, tetapi gagal dikirim ke Power Automate (' . ($err ?: "HTTP $http") . ').',
+            'error' => 'Dokumen sudah diunggah ke Azure Blob Storage, tetapi gagal dikirim ke Power Automate (' . ($err ?: "HTTP $http") . ').',
             'httpStatus' => $http,
             'response' => $remoteResponse,
-            'savedFiles' => $storedFiles,
+            'uploadedFiles' => $storedFiles,
         ], 502);
     }
     out([
         'ok' => true,
         'httpStatus' => $http,
         'response' => [
-            'message' => 'Dokumen berhasil disimpan di folder htdocs/dunnex/upload.',
+            'message' => 'Dokumen berhasil diunggah ke Azure Blob Storage.',
             'files' => $storedFiles,
             'powerAutomate' => $remoteResponse,
         ],
@@ -720,24 +798,16 @@ if ($action === 'validate' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     $files = $_FILES['files'] ?? null;
     if (!$files || empty($files['name'][0])) out(['error' => 'Belum ada dokumen yang dilampirkan.'], 400);
     if (!$cfg['validate_flow_url']) out(['error' => 'URL validasi Power Automate belum diatur pada environment variable VALIDATE_FLOW_URL atau database.'], 500);
-
-    $documents = [];
-    $extensions = ['application/pdf', 'image/jpeg', 'image/png'];
-    foreach ($files['name'] as $i => $name) {
-        if ($files['error'][$i] !== UPLOAD_ERR_OK) out(['error' => upload_error_message($files['error'][$i], $name)], 400);
-        if ($files['size'][$i] > $cfg['max_mb'] * 1048576) out(['error' => "$name melebihi {$cfg['max_mb']} MB."], 400);
-        if (!in_array(mime_content_type($files['tmp_name'][$i]), $extensions, true)) {
-            out(['error' => "Format $name tidak didukung. Gunakan PDF, JPG, atau PNG."], 400);
-        }
-        $content = file_get_contents($files['tmp_name'][$i]);
-        if ($content === false) out(['error' => "Gagal membaca $name."], 400);
-        $documents[] = [
-            'name' => basename($name),
-            'content' => base64_encode($content),
-        ];
+    $uploadResult = upload_files_to_azure($files);
+    if (isset($uploadResult['error'])) {
+        out([
+            'error' => $uploadResult['error'],
+            'httpStatus' => $uploadResult['httpStatus'] ?? null,
+            'uploadedFiles' => $uploadResult['files'] ?? [],
+        ], $uploadResult['status']);
     }
 
-    $payload = ['documents' => $documents];
+    $payload = ['message' => 'Analisa File'];
     [$res, $err, $http] = post_json($cfg['validate_flow_url'], $payload, $cfg['timeout']);
     $remoteResponse = $res;
     if (is_string($res)) {
@@ -749,6 +819,7 @@ if ($action === 'validate' && $_SERVER['REQUEST_METHOD'] === 'POST') {
             'error' => 'Validasi dokumen gagal (' . ($err ?: "HTTP $http") . ').',
             'httpStatus' => $http,
             'response' => $remoteResponse,
+            'uploadedFiles' => $uploadResult['files'],
         ], 502);
     }
     out(['ok' => true, 'httpStatus' => $http, 'response' => $remoteResponse]);
@@ -1365,6 +1436,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 const rp = n => n == null ? '-' : new Intl.NumberFormat('id-ID').format(n);
 let files = [], rows = savedRows, onlyBad = false, uploaded = false, uploadTypes = null;
 const allUploadTypesDetected = () => uploadTypeFlags.every(([key]) => uploadTypes?.[key] === true);
+const hasUploadTypeResults = () => uploadTypes !== null && uploadTypeFlags.some(([key]) => typeof uploadTypes[key] === 'boolean');
 
 function toast(m){ const t=$('#toast'); t.textContent=m; t.classList.add('show'); setTimeout(()=>t.classList.remove('show'),3500); }
 function showErr(m){ const e=$('#err'); e.textContent=m||''; e.hidden=!m; }
@@ -1395,9 +1467,10 @@ function renderFiles(){
   $('#upload').disabled = !files.length;
   $('#go').hidden = files.length > 0 && !uploaded;
   const allDetected = allUploadTypesDetected();
-  $('#go').disabled = !uploaded || !files.length || !allDetected;
+  const hasTypeResults = hasUploadTypeResults();
+  $('#go').disabled = !uploaded || !files.length || (hasTypeResults && !allDetected);
   $('#validateHint').textContent = 'Validasi baru bisa dijalankan setelah Purchase Order, Surat Jalan, dan Invoice terdeteksi.';
-  $('#validateHint').hidden = !uploaded || allDetected;
+  $('#validateHint').hidden = !uploaded || !hasTypeResults || allDetected;
 }
 function addFiles(list){
   if (list.length) {

@@ -32,7 +32,7 @@ Required database settings:
 - `DB_USER` and `DB_PASSWORD`: a database account with permission to create `app_users` and `app_settings` and alter the invoice and purchase-order tables on first startup
 - `DB_SSL_CA`: set to `/etc/ssl/certs/ca-certificates.crt` to verify Azure MySQL's TLS certificate
 
-Optional application settings include `APP_MODE`, `FLOW_URL`, `UPLOAD_FLOW_URL`, `VALIDATE_FLOW_URL`, `POST_URL`, `MAX_MB`, and `HTTP_TIMEOUT`. Store passwords and signed trigger URLs as protected App Service settings or Key Vault references. The MySQL server must be reachable from the App Service and allow its network connection.
+Optional application settings include `APP_MODE`, `FLOW_URL`, `UPLOAD_FLOW_URL`, `VALIDATE_FLOW_URL`, `POST_URL`, `AZURE_STORAGE_ACCOUNT`, `AZURE_STORAGE_CONTAINER`, `MAX_MB`, and `HTTP_TIMEOUT`. Both upload and validate actions require `AZURE_STORAGE_ACCOUNT_KEY`; they upload the selected files to Azure Blob Storage before calling their respective Power Automate URL with `{"message":"Analisa File"}`. The Blob account and container default to `pocdunnex` and `uploads`; configure the account key as a protected App Service setting or Key Vault reference. Store passwords and signed trigger URLs as protected App Service settings or Key Vault references. The MySQL server must be reachable from the App Service and allow its network connection.
 
 For local development, the application falls back to `127.0.0.1`, database `erp_threeway`, and MySQL user `root` when the corresponding environment variables are unset. These defaults are not suitable for App Service.
 
